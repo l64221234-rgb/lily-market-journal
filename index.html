@@ -255,7 +255,7 @@ const $=id=>document.getElementById(id);
 const cats=['肉品','海鮮','蔬菜水果','咖啡／飲料','酒','餅乾零食','乳製品','冷凍調理品','調味品','日用品','其他'];
 const normalizeStore=value=>{
  const name=String(value||'').trim();
- if(name.includes('廣達盛通生活事業股份有限公司'))return '家樂福';
+ if(/廣達\s*盛通\s*生活事業/.test(name.replace(/\s+/g,'')))return '家樂福';
  if(name.includes('日商樂比亞'))return 'LOPIA';
  if(name.includes('全聯福利中心'))return '全聯';
  if(/SOGO/i.test(name))return 'SOGO';
@@ -440,7 +440,11 @@ async function recognizeReceipt(receipt,button=null){
   const calculated=Math.round(normalizedItems.reduce((sum,x)=>sum+x.final_amount,0)*100)/100;
   const statedTotal=Number(result.receipt_total??result.total_amount??result.total);
   const hasTotal=Number.isFinite(statedTotal)&&statedTotal>0;
-  const parsed={store:normalizeStore(result.store),purchase_date:/^\d{4}-\d{2}-\d{2}$/.test(result.date||result.purchase_date||'')?(result.date||result.purchase_date):'',receipt_total:hasTotal?statedTotal:calculated,calculated_total:calculated,difference:hasTotal?Math.round((statedTotal-calculated)*100)/100:0,warning:hasTotal?'請逐項核對商品、折讓與總額。':'原本辨識服務未提供收據總額，請依照片確認或修改總金額。',items:normalizedItems};
+  const separateDiscount=Math.round(normalizedItems.filter(x=>x.is_discount).reduce((sum,x)=>sum+Math.abs(x.final_amount),0)*100)/100;
+  // 辨識服務有時把折扣前小計誤當應付總額。僅在差額剛好等於已辨識折扣時修正。
+  const grossMistakenForTotal=hasTotal&&separateDiscount>0&&Math.abs(statedTotal-calculated-separateDiscount)<0.01;
+  const receiptTotal=grossMistakenForTotal?calculated:(hasTotal?statedTotal:calculated);
+  const parsed={store:normalizeStore(result.store),purchase_date:/^\d{4}-\d{2}-\d{2}$/.test(result.date||result.purchase_date||'')?(result.date||result.purchase_date):'',receipt_total:receiptTotal,calculated_total:calculated,difference:Math.round((receiptTotal-calculated)*100)/100,warning:grossMistakenForTotal?'已將辨識到的整筆折扣計入應付總額，請依照片核對。':hasTotal?'請逐項核對商品、折讓與總額。':'原本辨識服務未提供收據總額，請依照片確認或修改總金額。',items:normalizedItems};
   await client.from('market_receipts').update({ocr_result:parsed,ocr_error:null,recognized_at:new Date().toISOString()}).eq('id',receipt.id).eq('user_id',user.id);
   $('photoStatus').textContent='AI 辨識完成，請核對商品、折讓與總額。';showOcrReview(parsed,receipt.id);await loadReceipts();
  }catch(e){
@@ -456,6 +460,13 @@ function field(label,value,type='text',cls=''){
 }
 function showOcrReview(result,receiptId){
  activeReceiptId=receiptId;ocrDraft=structuredClone(result);
+ const reviewItems=Array.isArray(ocrDraft.items)?ocrDraft.items:[];
+ const discountTotal=Math.round(reviewItems.filter(x=>x.is_discount).reduce((sum,x)=>sum+Math.abs(Number(x.final_amount)||0),0)*100)/100;
+ const reviewSum=Math.round(reviewItems.reduce((sum,x)=>sum+(Number(x.final_amount)||0),0)*100)/100;
+ if(discountTotal>0&&Math.abs(Number(ocrDraft.receipt_total)-reviewSum-discountTotal)<0.01){
+  ocrDraft.receipt_total=reviewSum;
+  ocrDraft.warning='已將辨識到的整筆折扣計入應付總額，請依照片核對。';
+ }
  const summary=$('ocrSummary');summary.replaceChildren();
  const store=field('店家',normalizeStore(ocrDraft.store));store.input.id='ocrStore';
  const date=field('購買日期',ocrDraft.purchase_date||'','date');date.input.id='ocrDate';date.input.required=true;
