@@ -420,7 +420,11 @@ async function recognizeReceipt(receipt,button=null){
   }
   const raw=Array.isArray(result.items)?result.items:[];if(!raw.length)throw Error('AI 沒有辨識出商品，請重新拍攝清楚完整的收據。');
   const baseItems=raw.map(item=>{
-   const name=String(item.name||item.product_name||'').trim(),note=String(item.note||'').trim();
+   const name=String(item.name||item.product_name||'').trim();
+   const rawNote=String(item.note||'').trim();
+   const promoEvidence=[item.raw_line,item.raw_text,item.price_text,item.promo,item.promotion_note].filter(Boolean).join(' ');
+   const hasPromo=item.is_promo===true||item.promotion===true||/(?:\d\s*促(?:\s|$)|促銷|促$)/.test(promoEvidence)||/(?:\d\s*促$|\s促$)/.test(name);
+   const note=hasPromo&&!/促銷標記/.test(rawNote)?[rawNote,'有促銷標記'].filter(Boolean).join('；'):rawNote;
    const rawAmount=Number(item.final_amount??item.line_total??item.amount??item.unit_price??item.price??0)||0;
    let discount=Math.max(0,Number(item.discount??item.discount_amount??0)||0),finalAmount=rawAmount;
    if(!discount&&finalAmount>=0){const m=note.match(/(?:促銷|折扣|折價|折讓|店折|減免)\s*[:：$NT＄]*\s*(\d+(?:\.\d+)?)/i);if(m)discount=Number(m[1])}
@@ -489,7 +493,14 @@ function showOcrReview(result,receiptId){
   const discount=field('折讓金額',Number(item.discount||0),'number');discount.input.dataset.field='discount';discount.input.min='0';discount.input.step='0.01';
   const catWrap=document.createElement('div');const catLabel=document.createElement('label');catLabel.textContent='分類';const cat=document.createElement('select');cat.dataset.field='category';cats.forEach(c=>cat.add(new Option(c,c)));cat.value=cats.includes(item.category)?item.category:'其他';catWrap.append(catLabel,cat);
   const note=field('備註（折讓會保留在這個品項）',item.note||'','text','full');note.input.dataset.field='note';
-  for(const f of [name,qty,amount,spec,discount])grid.append(f.wrap);grid.append(catWrap,note.wrap);card.append(title,grid);root.append(card);
+  for(const f of [name,qty,amount,spec,discount])grid.append(f.wrap);grid.append(catWrap,note.wrap);
+  if(!item.is_discount){
+   const markPromo=document.createElement('button');markPromo.type='button';markPromo.className='btn secondary';
+   markPromo.textContent='＋ 標記此品項有促銷';
+   markPromo.onclick=()=>{if(!/有促銷標記/.test(note.input.value))note.input.value=[note.input.value.trim(),'有促銷標記'].filter(Boolean).join('；')};
+   grid.append(markPromo);
+  }
+  card.append(title,grid);root.append(card);
  });
  const addDiscount=document.createElement('button');addDiscount.type='button';addDiscount.className='btn secondary';addDiscount.style.gridColumn='1 / -1';addDiscount.textContent='＋ 補上整張收據折扣（同步更新總額）';
  addDiscount.onclick=()=>{
