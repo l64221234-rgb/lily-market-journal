@@ -470,8 +470,8 @@ function showOcrReview(result,receiptId){
   const note=field('備註（折讓會保留在這個品項）',item.note||'','text','full');note.input.dataset.field='note';
   for(const f of [name,qty,amount,spec,discount])grid.append(f.wrap);grid.append(catWrap,note.wrap);card.append(title,grid);root.append(card);
  });
- root.querySelectorAll('input,select').forEach(el=>el.addEventListener('input',recalculateOcr));
- total.input.addEventListener('input',recalculateOcr);
+ root.oninput=recalculateOcr;root.onchange=recalculateOcr;
+ total.input.oninput=recalculateOcr;total.input.onchange=recalculateOcr;
  $('ocrMessage').textContent=ocrDraft.warning||'請逐項核對；折讓已附在對應商品的備註，不會另外列成商品。';
  recalculateOcr();$('ocrReview').showModal();
 }
@@ -482,7 +482,7 @@ function readOcrItems(){
  })
 }
 function recalculateOcr(){
- const calculated=readOcrItems().reduce((sum,x)=>sum+(Number.isFinite(x.final_amount)?x.final_amount:0),0);
+ const calculated=Math.round(readOcrItems().reduce((sum,x)=>sum+(Number.isFinite(x.final_amount)?x.final_amount:0),0)*100)/100;
  const receiptTotal=Number($('ocrTotal').value||0),difference=Math.round((receiptTotal-calculated)*100)/100;
  const el=$('ocrCheck');el.className=Math.abs(difference)<0.01?'money-ok':'money-bad';
  el.textContent=`品項合計 NT$${calculated.toLocaleString('zh-TW')}｜差額 NT$${difference.toLocaleString('zh-TW')}`;
@@ -494,17 +494,43 @@ $('saveOcrItems').onclick=async()=>{
  const itemsToSave=readOcrItems(),check=recalculateOcr();
  if(itemsToSave.some(x=>!x.name||!Number.isInteger(x.qty)||x.qty<1||!Number.isFinite(x.final_amount)||x.final_amount<0)){alert('請確認每個品項都有名稱、正確數量與金額。');return}
  if(Math.abs(check.difference)>=0.01&&!confirm(`目前品項合計與收據總額相差 NT$${check.difference}，仍要儲存嗎？`))return;
- const {count,error:countError}=await client.from('market_items').select('id',{count:'exact',head:true}).eq('receipt_id',activeReceiptId);
- if(countError){alert('檢查重複資料失敗：'+countError.message);return}
- if(count>0){alert('這張收據的商品已經存入，為避免重複不會再次新增。');return}
  const store=$('ocrStore').value.trim()||'其他',date=$('ocrDate').value;
  if(!date){alert('請確認購買日期。');return}
  const records=itemsToSave.map(x=>({user_id:user.id,receipt_id:activeReceiptId,name:x.name,date,store,category:x.category,spec:x.spec,barcode:'',amount:x.final_amount,qty:x.qty,discount:x.discount,receipt_total:check.receiptTotal,note:[x.note,x.discount>0&&!x.note.includes('折')?'折讓 NT$'+x.discount:''].filter(Boolean).join('；')}));
  const btn=$('saveOcrItems');btn.disabled=true;btn.textContent='正在儲存…';
  try{
-  const {error}=await client.from('market_items').insert(records);if(error)throw error;
-  const {error:updateError}=await client.from('market_receipts').update({status:'reviewed',ocr_result:{...ocrDraft,store,purchase_date:date,receipt_total:check.receiptTotal,calculated_total:check.calculated,difference:check.difference,items:itemsToSave},ocr_error:null}).eq('id',activeReceiptId).eq('user_id',user.id);if(updateError)throw updateError;
-  $('ocrReview').close();activeReceiptId=null;await Promise.all([sync(),loadReceipts()]);alert('已儲存 '+records.length+' 個品項，且完成收據總額核對。');
+  const {data:existing,error:lookupError}=await client.from('market_items').select('id,name,spec,amount,qty').eq('receipt_id',activeReceiptId).eq('user_id',user.id);
+  if(lookupError)throw lookupError;
+  let savedIds=[];
+  if(existing.length){
+   if(existing.length!==records.length)throw Error('已儲存的品項數量與辨識清單不同，請先到商品紀錄確認，避免更新錯誤品項。');
+   const unused=[...existing];
+   const previous=ocrDraft.items||[];
+   const pinned=ocrDraft.saved_item_ids;
+   for(let i=0;i<records.length;i++){
+    const prior=previous[i]||{};
+    const oldName=String(prior.name||'').trim();
+    const oldAmount=Number(prior.final_amount??prior.line_total);
+    let match=Array.isArray(pinned)&&unused.find(row=>row.id===pinned[i]);
+    if(!match)match=unused.find(row=>row.name===oldName&&Number(row.amount)===oldAmount);
+    if(!match)match=unused.find(row=>row.name===oldName&&String(row.spec||'')===String(prior.spec||''));
+    if(!match&&unused.length===1)match=unused[0];
+    if(!match)throw Error('無法確認第 '+(i+1)+' 項對應哪筆已儲存商品，為避免改錯資料，請在商品紀錄中修改。');
+    savedIds.push(match.id);unused.splice(unused.indexOf(match),1);
+   }
+   ocrDraft.saved_item_ids=savedIds;
+   for(let i=0;i<records.length;i++){
+    const {user_id,receipt_id,...changes}=records[i];
+    const {data:updated,error}=await client.from('market_items').update(changes).eq('id',savedIds[i]).eq('receipt_id',activeReceiptId).eq('user_id',user.id).select('id');
+    if(error)throw error;
+    if(!updated?.length)throw Error('第 '+(i+1)+' 項更新失敗，請重新同步後再試。');
+   }
+  }else{
+   const {data:created,error}=await client.from('market_items').insert(records).select('id');if(error)throw error;
+   savedIds=created.map(x=>x.id);
+  }
+  const {error:updateError}=await client.from('market_receipts').update({status:'reviewed',ocr_result:{...ocrDraft,store,purchase_date:date,receipt_total:check.receiptTotal,calculated_total:check.calculated,difference:check.difference,items:itemsToSave,saved_item_ids:savedIds},ocr_error:null}).eq('id',activeReceiptId).eq('user_id',user.id);if(updateError)throw updateError;
+  $('ocrReview').close();activeReceiptId=null;await Promise.all([sync(),loadReceipts()]);alert(existing.length?'已更新 '+records.length+' 個品項及金額核對。':'已儲存 '+records.length+' 個品項，且完成收據總額核對。');
  }catch(e){alert('儲存失敗：'+e.message)}finally{btn.disabled=false;btn.textContent='確認明細並全部儲存'}
 };
 
