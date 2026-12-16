@@ -253,7 +253,14 @@ footer{border-top-color:#d6c28b}
 <script>
 const $=id=>document.getElementById(id);
 const cats=['肉品','海鮮','蔬菜水果','咖啡／飲料','酒','餅乾零食','乳製品','冷凍調理品','調味品','日用品','其他'];
-const normalizeStore=value=>/日商樂比亞股份有限公司台灣分公司/.test(String(value||''))?'LOPIA':String(value||'其他');
+const normalizeStore=value=>{
+ const name=String(value||'').trim();
+ if(name.includes('廣達盛通生活事業股份有限公司'))return '家樂福';
+ if(name.includes('日商樂比亞'))return 'LOPIA';
+ if(name.includes('全聯福利中心'))return '全聯';
+ if(/SOGO/i.test(name))return 'SOGO';
+ return name||'其他';
+};
 const normalizeCategory=(name,value)=>{
  const n=String(name||''),old=String(value||''),c=old==='調味料'?'調味品':old==='冷凍食品'?'冷凍調理品':old;
  if(/^(酒|酒類)$|啤酒|葡萄酒|紅酒|白酒|清酒|梅酒|威士忌|燒酎|燒酒|伏特加|琴酒|白蘭地|氣泡酒|調酒|料理酒|米酒|高粱酒|紹興酒/i.test(n))return '酒';
@@ -450,7 +457,7 @@ function field(label,value,type='text',cls=''){
 function showOcrReview(result,receiptId){
  activeReceiptId=receiptId;ocrDraft=structuredClone(result);
  const summary=$('ocrSummary');summary.replaceChildren();
- const store=field('店家',ocrDraft.store||'其他');store.input.id='ocrStore';
+ const store=field('店家',normalizeStore(ocrDraft.store));store.input.id='ocrStore';
  const date=field('購買日期',ocrDraft.purchase_date||'','date');date.input.id='ocrDate';date.input.required=true;
  if(!ocrDraft.purchase_date){const hint=document.createElement('small');hint.textContent='收據未辨識到日期，請依照片自行選擇日期後再儲存。';date.wrap.append(hint)}
  const total=field('收據總金額',Number(ocrDraft.receipt_total||0),'number');total.input.id='ocrTotal';total.input.step='0.01';
@@ -509,7 +516,7 @@ $('saveOcrItems').onclick=async()=>{
  const itemsToSave=readOcrItems(),check=recalculateOcr();
  if(itemsToSave.some(x=>!x.name||!Number.isInteger(x.qty)||x.qty<1||!Number.isFinite(x.final_amount)||(x.is_discount?x.final_amount>=0:x.final_amount<0))){alert('請確認每個品項都有名稱、正確數量與金額。');return}
  if(Math.abs(check.difference)>=0.01&&!confirm(`目前品項合計與收據總額相差 NT$${check.difference}，仍要儲存嗎？`))return;
- const store=$('ocrStore').value.trim()||'其他',date=$('ocrDate').value;
+ const store=normalizeStore($('ocrStore').value),date=$('ocrDate').value;
  if(!date){alert('請確認購買日期。');return}
  const records=itemsToSave.map(x=>({user_id:user.id,receipt_id:activeReceiptId,name:x.name,date,store,category:x.category,spec:x.spec,barcode:'',amount:x.final_amount,qty:x.qty,discount:x.discount,receipt_total:check.receiptTotal,note:[x.note,x.discount>0&&!x.note.includes('折')?'折讓 NT$'+x.discount:''].filter(Boolean).join('；')}));
  const btn=$('saveOcrItems');btn.disabled=true;btn.textContent='正在儲存…';
