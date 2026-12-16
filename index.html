@@ -423,10 +423,12 @@ async function recognizeReceipt(receipt,button=null){
   const discountWords=/(折扣|折讓|折價|促銷|店折|減免|優惠|折抵)/;
   const discountLines=[],normalizedItems=[];
   for(const item of baseItems){if(item._rawAmount<0||(item.original_amount<0&&discountWords.test(item.name+' '+item.note)))discountLines.push(item);else normalizedItems.push(item)}
-  const compact=t=>String(t||'').replace(/(促銷|折扣|折讓|折價|店折|減免|優惠|折抵|商品|品項|金額|活動)/g,'').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
-  const similarity=(a,b)=>{a=compact(a);b=compact(b);if(!a||!b)return 0;if(a.includes(b)||b.includes(a))return 100+Math.min(a.length,b.length);let score=0;for(let i=0;i<a.length-1;i++)if(b.includes(a.slice(i,i+2)))score+=2;for(const ch of new Set(a))if(b.includes(ch))score+=.2;return score};
-  for(const line of discountLines){const amount=Math.abs(Number(line._rawAmount||line.original_amount)||0);if(!amount)continue;let best=null,bestScore=-1;for(const item of normalizedItems){const score=similarity(line.name+' '+line.note,item.name+' '+item.spec);if(score>bestScore){bestScore=score;best=item}}if(!best&&normalizedItems.length)best=normalizedItems[normalizedItems.length-1];if(best){best.discount=Math.round((best.discount+amount)*100)/100;best.original_amount=Math.round((best.final_amount+best.discount)*100)/100;const label=(line.name||line.note||'收據折扣').replace(/^-+/, '').trim();best.note=[best.note,`${label} ${amount}`+(bestScore<1?'（折扣歸屬請確認）':'')].filter(Boolean).join('；')}}
-  for(const item of normalizedItems){delete item._rawAmount;if(item.discount>0){item.original_amount=Math.round((item.final_amount+item.discount)*100)/100;if(!item.note)item.note=`促銷折扣 ${item.discount}（原價 NT$${item.original_amount}）`}}
+  // 整筆折扣無法可靠歸屬個別商品，保留獨立負金額。
+  for(const line of discountLines){
+   const amount=Math.abs(Number(line._rawAmount||line.original_amount)||0);
+   if(amount)normalizedItems.push({name:'限時折扣',spec:'',qty:1,original_amount:-amount,discount:0,final_amount:-amount,category:'其他',note:[line.name,line.note].filter(Boolean).join('；'),is_discount:true});
+  }
+  for(const item of normalizedItems){delete item._rawAmount;if(!item.is_discount&&/促(?:銷)?|優惠/.test(item.note)&&!/促銷/.test(item.note))item.note=[item.note,'有促銷標記（折扣見收據末項）'].filter(Boolean).join('；');if(item.discount>0){item.original_amount=Math.round((item.final_amount+item.discount)*100)/100;if(!item.note)item.note=`促銷折扣 ${item.discount}（原價 NT$${item.original_amount}）`}}
   if(!normalizedItems.length)throw Error('只辨識到折扣，沒有辨識到可對應的商品。');
   const calculated=Math.round(normalizedItems.reduce((sum,x)=>sum+x.final_amount,0)*100)/100;
   const statedTotal=Number(result.receipt_total??result.total_amount??result.total);
@@ -449,7 +451,8 @@ function showOcrReview(result,receiptId){
  activeReceiptId=receiptId;ocrDraft=structuredClone(result);
  const summary=$('ocrSummary');summary.replaceChildren();
  const store=field('店家',ocrDraft.store||'其他');store.input.id='ocrStore';
- const date=field('購買日期',ocrDraft.purchase_date||new Date().toLocaleDateString('en-CA'),'date');date.input.id='ocrDate';
+ const date=field('購買日期',ocrDraft.purchase_date||'','date');date.input.id='ocrDate';date.input.required=true;
+ if(!ocrDraft.purchase_date){const hint=document.createElement('small');hint.textContent='收據未辨識到日期，請依照片自行選擇日期後再儲存。';date.wrap.append(hint)}
  const total=field('收據總金額',Number(ocrDraft.receipt_total||0),'number');total.input.id='ocrTotal';total.input.step='0.01';
  const check=document.createElement('div');
  const checkLabel=document.createElement('label');checkLabel.textContent='金額核對';
@@ -463,13 +466,25 @@ function showOcrReview(result,receiptId){
   const grid=document.createElement('div');grid.className='ocr-item-grid';
   const name=field('商品名稱',item.name||'','text','name-field');name.input.dataset.field='name';
   const qty=field('數量',item.qty||1,'number');qty.input.dataset.field='qty';qty.input.min='1';qty.input.step='1';
-  const amount=field('實付金額',Number(item.final_amount??item.line_total??0),'number');amount.input.dataset.field='final_amount';amount.input.min='0';amount.input.step='0.01';
+  const amount=field(item.is_discount?'折扣金額（負數）':'實付金額',Number(item.final_amount??item.line_total??0),'number');amount.input.dataset.field='final_amount';if(!item.is_discount)amount.input.min='0';amount.input.step='0.01';card.dataset.discount=item.is_discount?'true':'false';
   const spec=field('規格',item.spec||'');spec.input.dataset.field='spec';
   const discount=field('折讓金額',Number(item.discount||0),'number');discount.input.dataset.field='discount';discount.input.min='0';discount.input.step='0.01';
   const catWrap=document.createElement('div');const catLabel=document.createElement('label');catLabel.textContent='分類';const cat=document.createElement('select');cat.dataset.field='category';cats.forEach(c=>cat.add(new Option(c,c)));cat.value=cats.includes(item.category)?item.category:'其他';catWrap.append(catLabel,cat);
   const note=field('備註（折讓會保留在這個品項）',item.note||'','text','full');note.input.dataset.field='note';
   for(const f of [name,qty,amount,spec,discount])grid.append(f.wrap);grid.append(catWrap,note.wrap);card.append(title,grid);root.append(card);
  });
+ const addDiscount=document.createElement('button');addDiscount.type='button';addDiscount.className='btn secondary';addDiscount.textContent='＋ 新增整張收據折扣';
+ addDiscount.onclick=()=>{
+  const current=readOcrItems();
+  const amount=prompt('請輸入整張收據的折扣金額（正數，例如 24）：');
+  if(amount===null)return;
+  const value=Number(amount);
+  if(!Number.isFinite(value)||value<=0){alert('請輸入正確的折扣金額。');return}
+  ocrDraft.items=[...current,{name:'限時折扣',qty:1,spec:'',discount:0,final_amount:-value,category:'其他',note:'整張收據折扣，未分配至個別商品',is_discount:true}];
+  ocrDraft.store=$('ocrStore').value;ocrDraft.purchase_date=$('ocrDate').value;ocrDraft.receipt_total=Number($('ocrTotal').value||0);
+  $('ocrReview').close();showOcrReview(ocrDraft,activeReceiptId);
+ };
+ root.append(addDiscount);
  root.oninput=recalculateOcr;root.onchange=recalculateOcr;
  total.input.oninput=recalculateOcr;total.input.onchange=recalculateOcr;
  $('ocrMessage').textContent=ocrDraft.warning||'請逐項核對；折讓已附在對應商品的備註，不會另外列成商品。';
@@ -478,7 +493,7 @@ function showOcrReview(result,receiptId){
 function readOcrItems(){
  return [...$('ocrItems').querySelectorAll('.ocr-item')].map(card=>{
   const get=f=>card.querySelector('[data-field="'+f+'"]')?.value??'';
-  return {name:get('name').trim(),qty:Number(get('qty')),final_amount:Number(get('final_amount')),spec:get('spec').trim(),discount:Number(get('discount')||0),category:get('category'),note:get('note').trim()}
+  return {name:get('name').trim(),qty:Number(get('qty')),final_amount:Number(get('final_amount')),spec:get('spec').trim(),discount:Number(get('discount')||0),category:get('category'),note:get('note').trim(),is_discount:card.dataset.discount==='true'}
  })
 }
 function recalculateOcr(){
@@ -492,7 +507,7 @@ $('cancelOcr').onclick=()=>$('ocrReview').close();
 $('saveOcrItems').onclick=async()=>{
  if(!client||!user||!activeReceiptId)return;
  const itemsToSave=readOcrItems(),check=recalculateOcr();
- if(itemsToSave.some(x=>!x.name||!Number.isInteger(x.qty)||x.qty<1||!Number.isFinite(x.final_amount)||x.final_amount<0)){alert('請確認每個品項都有名稱、正確數量與金額。');return}
+ if(itemsToSave.some(x=>!x.name||!Number.isInteger(x.qty)||x.qty<1||!Number.isFinite(x.final_amount)||(x.is_discount?x.final_amount>=0:x.final_amount<0))){alert('請確認每個品項都有名稱、正確數量與金額。');return}
  if(Math.abs(check.difference)>=0.01&&!confirm(`目前品項合計與收據總額相差 NT$${check.difference}，仍要儲存嗎？`))return;
  const store=$('ocrStore').value.trim()||'其他',date=$('ocrDate').value;
  if(!date){alert('請確認購買日期。');return}
@@ -503,11 +518,12 @@ $('saveOcrItems').onclick=async()=>{
   if(lookupError)throw lookupError;
   let savedIds=[];
   if(existing.length){
-   if(existing.length!==records.length)throw Error('已儲存的品項數量與辨識清單不同，請先到商品紀錄確認，避免更新錯誤品項。');
+   const addOnlyDiscount=existing.length===records.length-1&&itemsToSave.at(-1)?.is_discount;
+   if(existing.length!==records.length&&!addOnlyDiscount)throw Error('已儲存的品項數量與辨識清單不同，請先到商品紀錄確認，避免更新錯誤品項。');
    const unused=[...existing];
    const previous=ocrDraft.items||[];
    const pinned=ocrDraft.saved_item_ids;
-   for(let i=0;i<records.length;i++){
+   for(let i=0;i<existing.length;i++){
     const prior=previous[i]||{};
     const oldName=String(prior.name||'').trim();
     const oldAmount=Number(prior.final_amount??prior.line_total);
@@ -519,12 +535,13 @@ $('saveOcrItems').onclick=async()=>{
     savedIds.push(match.id);unused.splice(unused.indexOf(match),1);
    }
    ocrDraft.saved_item_ids=savedIds;
-   for(let i=0;i<records.length;i++){
+   for(let i=0;i<existing.length;i++){
     const {user_id,receipt_id,...changes}=records[i];
     const {data:updated,error}=await client.from('market_items').update(changes).eq('id',savedIds[i]).eq('receipt_id',activeReceiptId).eq('user_id',user.id).select('id');
     if(error)throw error;
     if(!updated?.length)throw Error('第 '+(i+1)+' 項更新失敗，請重新同步後再試。');
    }
+   if(addOnlyDiscount){const {data:added,error}=await client.from('market_items').insert(records.at(-1)).select('id').single();if(error)throw error;savedIds.push(added.id)}
   }else{
    const {data:created,error}=await client.from('market_items').insert(records).select('id');if(error)throw error;
    savedIds=created.map(x=>x.id);
