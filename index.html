@@ -491,18 +491,21 @@ function showOcrReview(result,receiptId){
   const note=field('備註（折讓會保留在這個品項）',item.note||'','text','full');note.input.dataset.field='note';
   for(const f of [name,qty,amount,spec,discount])grid.append(f.wrap);grid.append(catWrap,note.wrap);card.append(title,grid);root.append(card);
  });
- const addDiscount=document.createElement('button');addDiscount.type='button';addDiscount.className='btn secondary';addDiscount.textContent='＋ 新增整張收據折扣';
+ const addDiscount=document.createElement('button');addDiscount.type='button';addDiscount.className='btn secondary';addDiscount.style.gridColumn='1 / -1';addDiscount.textContent='＋ 補上整張收據折扣（同步更新總額）';
  addDiscount.onclick=()=>{
   const current=readOcrItems();
   const amount=prompt('請輸入整張收據的折扣金額（正數，例如 24）：');
   if(amount===null)return;
   const value=Number(amount);
   if(!Number.isFinite(value)||value<=0){alert('請輸入正確的折扣金額。');return}
+  const priorSum=Math.round(current.reduce((sum,item)=>sum+item.final_amount,0)*100)/100;
+  const priorTotal=Number($('ocrTotal').value||0);
   ocrDraft.items=[...current,{name:'限時折扣',qty:1,spec:'',discount:0,final_amount:-value,category:'其他',note:'整張收據折扣，未分配至個別商品',is_discount:true}];
-  ocrDraft.store=$('ocrStore').value;ocrDraft.purchase_date=$('ocrDate').value;ocrDraft.receipt_total=Number($('ocrTotal').value||0);
+  ocrDraft.store=$('ocrStore').value;ocrDraft.purchase_date=$('ocrDate').value;
+  ocrDraft.receipt_total=Math.abs(priorTotal-priorSum)<0.01?Math.round((priorTotal-value)*100)/100:priorTotal;
   $('ocrReview').close();showOcrReview(ocrDraft,activeReceiptId);
  };
- root.append(addDiscount);
+ summary.append(addDiscount);
  root.oninput=recalculateOcr;root.onchange=recalculateOcr;
  total.input.oninput=recalculateOcr;total.input.onchange=recalculateOcr;
  $('ocrMessage').textContent=ocrDraft.warning||'請逐項核對；折讓已附在對應商品的備註，不會另外列成商品。';
